@@ -97,7 +97,6 @@ class FlightSyncServiceTest {
         when(flightAdapter.toEntityList(eq(List.of(rawVuelta)), eq(ciudadDestinoId), eq(ciudadBairesId), any(LocalDate.class)))
                 .thenReturn(List.of(vueloVuelta));
 
-        // No existen previamente -> deben crearse
         when(vueloRepository.findFlightForUpsert(eq("Iberia"), any(), any(), any()))
                 .thenReturn(Optional.empty());
 
@@ -132,7 +131,6 @@ class FlightSyncServiceTest {
         when(flightAdapter.toEntityList(eq(List.of(rawIda)), eq(ciudadBairesId), eq(ciudadDestinoId), any(LocalDate.class)))
                 .thenReturn(List.of(nuevoVuelo));
 
-        // Vuelo existente en BD con precio viejo y stock viejo
         Vuelo vueloExistente = new Vuelo(UUID.randomUUID(), "Iberia", ciudadBairesId, ciudadDestinoId, salida, llegada, BigDecimal.valueOf(900.0), 40);
         when(vueloRepository.findFlightForUpsert(eq("Iberia"), eq(ciudadBairesId), eq(ciudadDestinoId), eq(salida)))
                 .thenReturn(Optional.of(vueloExistente));

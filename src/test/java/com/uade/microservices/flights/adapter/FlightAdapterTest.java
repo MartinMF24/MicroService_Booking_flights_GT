@@ -40,7 +40,6 @@ class FlightAdapterTest {
         raw.setPrice(850.0);
         raw.setDepartureTime("2026-09-10T13:30:00Z");
         raw.setArrivalTime("2026-09-11T05:45:00Z");
-        // No se asigna availableSeats
 
         LocalDate flightDate = LocalDate.parse("2026-09-10");
         Vuelo vuelo = adapter.toEntity(raw, ciudadOrigenId, ciudadDestinoId, flightDate);
@@ -53,7 +52,6 @@ class FlightAdapterTest {
         assertEquals(OffsetDateTime.parse("2026-09-10T13:30:00Z"), vuelo.getFechaSalida());
         assertEquals(OffsetDateTime.parse("2026-09-11T05:45:00Z"), vuelo.getFechaLlegada());
 
-        // Verificar simulación de stock entre 5 y 50
         assertNotNull(vuelo.getStockAsientos());
         assertTrue(vuelo.getStockAsientos() >= 5 && vuelo.getStockAsientos() <= 50,
                 "El stock simulado debe estar entre 5 y 50 pero fue: " + vuelo.getStockAsientos());

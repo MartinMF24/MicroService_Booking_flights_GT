@@ -47,7 +47,7 @@ class FlightClientServiceTest {
     @Test
     @DisplayName("Debe activar el fallback de simulación si no se definieron credenciales de RapidAPI")
     void shouldReturnSimulatedFlightsWhenNoCredentials() {
-        properties.setKey(""); // Sin credenciales
+        properties.setKey("");
 
         List<FlightRawDto> result = clientService.extractFlights(
                 "EZE", "MAD", LocalDate.parse("2026-09-10"),

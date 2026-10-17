@@ -183,7 +183,6 @@ public class FlightRawDto {
         throw new IllegalArgumentException("No se pudo parsear la fecha/hora de vuelo: " + text);
     }
 
-    // Getters y Setters
     public String getAirline() {
         return airline;
     }
