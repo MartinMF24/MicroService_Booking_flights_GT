@@ -104,9 +104,10 @@ El microservicio sincroniza vuelos para los Grandes Premios oficiales de Fórmul
 server.port=${PORT:8082}
 
 # Base de Datos PostgreSQL (Supabase Transaction Pooler en puerto 6543)
-spring.datasource.url=${SPRING_DATASOURCE_URL:jdbc:postgresql://aws-0-us-west-2.pooler.supabase.com:6543/postgres?sslmode=require&prepareThreshold=0}
-spring.datasource.username=${SPRING_DATASOURCE_USERNAME:postgres.zprznayvpeijjoiknird}
-spring.datasource.password=${SPRING_DATASOURCE_PASSWORD:uade123uade}
+# Credenciales cargadas desde archivo .env (ignorado en git) o variables de entorno
+spring.datasource.url=${SPRING_DATASOURCE_URL}
+spring.datasource.username=${SPRING_DATASOURCE_USERNAME}
+spring.datasource.password=${SPRING_DATASOURCE_PASSWORD}
 spring.datasource.driver-class-name=org.postgresql.Driver
 
 # Configuración del Pool HikariCP
@@ -127,6 +128,12 @@ rapidapi.booking.endpoint=${RAPIDAPI_BOOKING_ENDPOINT:/api/v1/flights/searchFlig
 # Parámetros por Defecto de Origen
 flights.origin.iata=${FLIGHTS_ORIGIN_IATA:EZE}
 flights.origin.city-name=${FLIGHTS_ORIGIN_CITY_NAME:Buenos Aires}
+
+# Configuración de CRON Diario (03:00 AM UTC)
+# Inactivo por defecto (false) para proteger la cuota de peticiones a RapidAPI
+flights.sync.cron.enabled=${FLIGHTS_CRON_ENABLED:false}
+flights.sync.cron.expression=${FLIGHTS_CRON_EXPRESSION:0 0 3 * * ?}
+flights.sync.cron.timezone=${FLIGHTS_CRON_TIMEZONE:UTC}
 ```
 
 ---
@@ -460,9 +467,49 @@ Todas las respuestas del microservicio siguen un contrato uniforme estándar est
 
 ---
 
-## 7. Ejecución de Pruebas Automatizadas
+## 7. Automatización Programada (CRON Diario)
 
-El proyecto incluye una suite integral de pruebas unitarias y de integración basadas en Mockito, JUnit 5 y Spring MockMvc, que validan la lógica de adaptación, los controladores REST, los endpoints masivos e individuales, el catálogo de 19 destinos y el orquestador ETL.
+### 7.1. Propósito y Funcionamiento
+El microservicio cuenta con un programador automático diseñado para ejecutar la sincronización completa de vuelos de manera periódica (una vez al día). Al activarse, este componente invoca internamente el flujo maestro de `flightSyncService.syncAllFlightData()`, el cual replica exactamente el comportamiento del endpoint masivo `POST /api/microservicios/sync-flights/all`:
+- Extrae vuelos de ida y vuelta para la totalidad de los 19 Grandes Premios (temporadas 2026 y 2027).
+- Aplica el mapeo y normalización de entidades.
+- Ejecuta el **Upsert atómico** en PostgreSQL (Supabase), insertando vuelos inexistentes y actualizando tarifas y stock de asientos disponibles en los registros ya existentes.
+
+### 7.2. Componentes Técnicos
+- **`@EnableScheduling`**: Habilitado en la clase de arranque [`BookingFlightsMicroserviceApplication`](file:///c:/Users/Martin/Documents/GitHub/MicroService_Booking_flights_GT/src/main/java/com/uade/microservices/flights/BookingFlightsMicroserviceApplication.java).
+- **`FlightSyncScheduler`**: Componente programador en el paquete `com.uade.microservices.flights.scheduler`.
+- **Expresión CRON por Defecto**: `0 0 3 * * ?` (ejecución diaria a las 03:00 AM UTC).
+- **Control Condicional de Carga**: Anotado con `@ConditionalOnProperty(name = "flights.sync.cron.enabled", havingValue = "true", matchIfMissing = false)`, lo que garantiza que Spring ni siquiera instancie el componente si la propiedad no está explícitamente en `true`.
+
+### 7.3. Estado Inactivo por Defecto (Protección de Cuota RapidAPI)
+> [!IMPORTANT]
+> **El programador CRON se encuentra configurado pero ESTRICTAMENTE INACTIVO (`FLIGHTS_CRON_ENABLED=false`) por defecto.**
+
+**Justificación Técnica**:
+Las llamadas a la API de Booking Flights vía RapidAPI están sujetas a un límite estricto de peticiones mensuales (quota limit). Una sincronización masiva diaria de 19 destinos (38 búsquedas: ida y vuelta) consumiría rápidamente el cupo disponible. Para evitar agotamientos accidentales de cuota durante el desarrollo, despliegue o reinicios, el cron se mantiene deshabilitado.
+
+### 7.4. Cómo Habilitar el CRON en Producción
+Para activar la sincronización periódica automática cuando se disponga de cuota suficiente:
+
+1. **Vía Variables de Entorno (`.env` o variables del contenedor)**:
+   ```bash
+   FLIGHTS_CRON_ENABLED=true
+   FLIGHTS_CRON_EXPRESSION=0 0 3 * * ?
+   FLIGHTS_CRON_TIMEZONE=UTC
+   ```
+
+2. **Vía `application.properties`**:
+   ```properties
+   flights.sync.cron.enabled=true
+   flights.sync.cron.expression=0 0 3 * * ?
+   flights.sync.cron.timezone=UTC
+   ```
+
+---
+
+## 8. Ejecución de Pruebas Automatizadas
+
+El proyecto incluye una suite integral de pruebas unitarias y de integración basadas en Mockito, JUnit 5 y Spring MockMvc, que validan la lógica de adaptación, los controladores REST, los endpoints masivos e individuales, el catálogo de 19 destinos, el programador CRON (mediante mocks aislados sin llamadas externas) y el orquestador ETL.
 
 Para ejecutar la suite completa:
 ```bash
