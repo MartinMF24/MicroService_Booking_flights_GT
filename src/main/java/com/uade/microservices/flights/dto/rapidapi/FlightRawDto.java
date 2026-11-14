@@ -5,12 +5,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
-import java.util.Random;
 
 /**
  * DTO tolerante para capturar la información cruda de un vuelo desde la API de Booking / RapidAPI.
@@ -19,7 +17,8 @@ import java.util.Random;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class FlightRawDto {
 
-    private static final Random RANDOM = new Random();
+    private static final double MAX_VALID_PRICE = 99_999_999.99;
+    private static final int MAX_VALID_SEATS = 1000;
 
     @JsonProperty("airline")
     private String airline;
@@ -54,9 +53,6 @@ public class FlightRawDto {
     @JsonProperty("price_usd")
     private Double priceUsd;
 
-    @JsonProperty("currency_code")
-    private String currencyCode;
-
     @JsonProperty("available_seats")
     private Integer availableSeats;
 
@@ -79,21 +75,39 @@ public class FlightRawDto {
     }
 
     /**
-     * Resuelve el nombre de la aerolínea truncándolo a 100 caracteres.
+     * Resuelve el nombre de la aerolínea sanitizando caracteres peligrosos y truncándolo a 100 caracteres.
      */
     public String resolveAirline(String fallbackAirline) {
-        String name = null;
+        String defaultFallback = (fallbackAirline != null && !fallbackAirline.isBlank())
+                ? fallbackAirline.trim()
+                : "Aerolínea Internacional";
+
+        String rawName = null;
         if (airline != null && !airline.isBlank()) {
-            name = airline.trim();
+            rawName = airline;
         } else if (carrierName != null && !carrierName.isBlank()) {
-            name = carrierName.trim();
+            rawName = carrierName;
         } else if (operatingCarrierName != null && !operatingCarrierName.isBlank()) {
-            name = operatingCarrierName.trim();
-        } else {
-            name = fallbackAirline != null ? fallbackAirline : "Aerolínea Internacional";
+            rawName = operatingCarrierName;
         }
 
-        return name.length() > 100 ? name.substring(0, 100).trim() : name;
+        String sanitized = sanitizeAirlineName(rawName);
+        if (sanitized.isEmpty()) {
+            sanitized = sanitizeAirlineName(defaultFallback);
+            if (sanitized.isEmpty()) {
+                sanitized = "Aerolínea Internacional";
+            }
+        }
+
+        return sanitized.length() > 100 ? sanitized.substring(0, 100).trim() : sanitized;
+    }
+
+    private String sanitizeAirlineName(String input) {
+        if (input == null) {
+            return "";
+        }
+        String withoutTags = input.replaceAll("<[^>]*>", "");
+        return withoutTags.replaceAll("[\\p{Cntrl}<>\"';]", "").trim();
     }
 
     /**
@@ -132,29 +146,39 @@ public class FlightRawDto {
 
     /**
      * Resuelve el precio en USD como BigDecimal con precisión (10, 2).
+     * Verifica que el valor sea finito, mayor a 0 y no supere el límite de numeric(10,2).
      */
     public BigDecimal resolvePrecio(double fallbackPrice) {
-        Double resolved = null;
-        if (priceUsd != null && priceUsd > 0) {
+        double safeFallback = (Double.isFinite(fallbackPrice) && fallbackPrice > 0 && fallbackPrice <= MAX_VALID_PRICE)
+                ? fallbackPrice
+                : 750.00;
+
+        Double resolved;
+        if (isValidPrice(priceUsd)) {
             resolved = priceUsd;
-        } else if (totalPrice != null && totalPrice > 0) {
+        } else if (isValidPrice(totalPrice)) {
             resolved = totalPrice;
-        } else if (price != null && price > 0) {
+        } else if (isValidPrice(price)) {
             resolved = price;
         } else {
-            resolved = fallbackPrice;
+            resolved = safeFallback;
         }
         return BigDecimal.valueOf(resolved).setScale(2, RoundingMode.HALF_UP);
     }
 
+    private boolean isValidPrice(Double value) {
+        return value != null && Double.isFinite(value) && value > 0 && value <= MAX_VALID_PRICE;
+    }
+
     /**
-     * Resuelve el stock de asientos disponibles. Si viene nulo o <= 0, retorna null para que el adapter lo simule.
+     * Resuelve el stock de asientos disponibles en el rango válido (1..1000).
+     * Si viene nulo, <= 0 o > 1000, retorna null para que el adapter lo simule.
      */
     public Integer resolveStockAsientos() {
-        if (availableSeats != null && availableSeats > 0) {
+        if (availableSeats != null && availableSeats > 0 && availableSeats <= MAX_VALID_SEATS) {
             return availableSeats;
         }
-        if (seats != null && seats > 0) {
+        if (seats != null && seats > 0 && seats <= MAX_VALID_SEATS) {
             return seats;
         }
         return null;
@@ -269,14 +293,6 @@ public class FlightRawDto {
 
     public void setPriceUsd(Double priceUsd) {
         this.priceUsd = priceUsd;
-    }
-
-    public String getCurrencyCode() {
-        return currencyCode;
-    }
-
-    public void setCurrencyCode(String currencyCode) {
-        this.currencyCode = currencyCode;
     }
 
     public Integer getAvailableSeats() {

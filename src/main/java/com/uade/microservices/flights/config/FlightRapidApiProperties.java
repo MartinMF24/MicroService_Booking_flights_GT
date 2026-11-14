@@ -11,22 +11,22 @@ import org.springframework.stereotype.Component;
 public class FlightRapidApiProperties {
 
     @Value("${rapidapi.booking.key:}")
-    private String key;
+    private String key = "";
 
     @Value("${rapidapi.booking.host:booking-com15.p.rapidapi.com}")
-    private String host;
+    private String host = "booking-com15.p.rapidapi.com";
 
     @Value("${rapidapi.booking.base-url:https://booking-com15.p.rapidapi.com}")
-    private String baseUrl;
+    private String baseUrl = "https://booking-com15.p.rapidapi.com";
 
     @Value("${rapidapi.booking.endpoint:/api/v1/flights/searchFlights}")
-    private String endpoint;
+    private String endpoint = "/api/v1/flights/searchFlights";
 
     @Value("${flights.origin.iata:EZE}")
-    private String originIata;
+    private String originIata = "EZE";
 
     @Value("${flights.origin.city-name:Buenos Aires}")
-    private String originCityName;
+    private String originCityName = "Buenos Aires";
 
     public FlightRapidApiProperties() {
     }

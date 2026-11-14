@@ -110,4 +110,61 @@ class FlightAdapterTest {
         assertEquals("Air Europa", vuelos.get(1).getAerolinea());
         assertTrue(vuelos.get(1).getStockAsientos() >= 5 && vuelos.get(1).getStockAsientos() <= 50);
     }
+
+    @Test
+    @DisplayName("Seguridad: debe sanitizar etiquetas HTML/XSS y caracteres de control en el nombre de la aerolínea")
+    void shouldSanitizeHtmlAndControlCharsInAirline() {
+        FlightRawDto raw = new FlightRawDto();
+        raw.setAirline("<script>alert('xss')</script>Iberia\r\n\t\"';");
+        raw.setPrice(820.0);
+
+        Vuelo vuelo = adapter.toEntity(raw, ciudadOrigenId, ciudadDestinoId, LocalDate.parse("2026-09-10"));
+
+        assertFalse(vuelo.getAerolinea().contains("<script>"));
+        assertFalse(vuelo.getAerolinea().contains("\r"));
+        assertFalse(vuelo.getAerolinea().contains("\n"));
+        assertTrue(vuelo.getAerolinea().contains("Iberia"));
+    }
+
+    @Test
+    @DisplayName("Seguridad: debe aplicar precio de respaldo ante valores NaN, Infinity, negativos o que excedan numeric(10,2)")
+    void shouldFallbackOnInvalidPrices() {
+        LocalDate date = LocalDate.parse("2026-09-10");
+
+        FlightRawDto nanDto = new FlightRawDto();
+        nanDto.setPrice(Double.NaN);
+        assertEquals(BigDecimal.valueOf(750.00).setScale(2),
+                adapter.toEntity(nanDto, ciudadOrigenId, ciudadDestinoId, date).getPrecioUsd());
+
+        FlightRawDto infDto = new FlightRawDto();
+        infDto.setPrice(Double.POSITIVE_INFINITY);
+        assertEquals(BigDecimal.valueOf(750.00).setScale(2),
+                adapter.toEntity(infDto, ciudadOrigenId, ciudadDestinoId, date).getPrecioUsd());
+
+        FlightRawDto negDto = new FlightRawDto();
+        negDto.setPrice(-500.0);
+        assertEquals(BigDecimal.valueOf(750.00).setScale(2),
+                adapter.toEntity(negDto, ciudadOrigenId, ciudadDestinoId, date).getPrecioUsd());
+
+        FlightRawDto overflowDto = new FlightRawDto();
+        overflowDto.setPrice(999_999_999.99);
+        assertEquals(BigDecimal.valueOf(750.00).setScale(2),
+                adapter.toEntity(overflowDto, ciudadOrigenId, ciudadDestinoId, date).getPrecioUsd());
+    }
+
+    @Test
+    @DisplayName("Seguridad: debe simular stock entre 5 y 50 si el stock externo es negativo o excede el límite razonable (> 1000)")
+    void shouldSimulateStockWhenOutOfBounds() {
+        LocalDate date = LocalDate.parse("2026-09-10");
+
+        FlightRawDto negativeSeats = new FlightRawDto();
+        negativeSeats.setAvailableSeats(-10);
+        Vuelo v1 = adapter.toEntity(negativeSeats, ciudadOrigenId, ciudadDestinoId, date);
+        assertTrue(v1.getStockAsientos() >= 5 && v1.getStockAsientos() <= 50);
+
+        FlightRawDto excessiveSeats = new FlightRawDto();
+        excessiveSeats.setAvailableSeats(50000);
+        Vuelo v2 = adapter.toEntity(excessiveSeats, ciudadOrigenId, ciudadDestinoId, date);
+        assertTrue(v2.getStockAsientos() >= 5 && v2.getStockAsientos() <= 50);
+    }
 }

@@ -2,12 +2,9 @@ package com.uade.microservices.flights.model;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.JoinColumn;
-import jakarta.persistence.ManyToOne;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 import java.math.BigDecimal;
@@ -51,14 +48,6 @@ public class Vuelo {
 
     @Column(name = "created_at")
     private OffsetDateTime createdAt;
-
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "origen_id_ciudad", insertable = false, updatable = false)
-    private Ciudad ciudadOrigen;
-
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "destino_id_ciudad", insertable = false, updatable = false)
-    private Ciudad ciudadDestino;
 
     public Vuelo() {
     }
@@ -155,22 +144,6 @@ public class Vuelo {
 
     public void setCreatedAt(OffsetDateTime createdAt) {
         this.createdAt = createdAt;
-    }
-
-    public Ciudad getCiudadOrigen() {
-        return ciudadOrigen;
-    }
-
-    public void setCiudadOrigen(Ciudad ciudadOrigen) {
-        this.ciudadOrigen = ciudadOrigen;
-    }
-
-    public Ciudad getCiudadDestino() {
-        return ciudadDestino;
-    }
-
-    public void setCiudadDestino(Ciudad ciudadDestino) {
-        this.ciudadDestino = ciudadDestino;
     }
 
     @Override

@@ -124,6 +124,8 @@ rapidapi.booking.key=${RAPIDAPI_KEY:}
 rapidapi.booking.host=${RAPIDAPI_HOST:booking-com15.p.rapidapi.com}
 rapidapi.booking.base-url=${RAPIDAPI_BOOKING_BASE_URL:https://booking-com15.p.rapidapi.com}
 rapidapi.booking.endpoint=${RAPIDAPI_BOOKING_ENDPOINT:/api/v1/flights/searchFlights}
+rapidapi.booking.connect-timeout-ms=${RAPIDAPI_CONNECT_TIMEOUT_MS:4000}
+rapidapi.booking.read-timeout-ms=${RAPIDAPI_READ_TIMEOUT_MS:5000}
 
 # Parámetros por Defecto de Origen
 flights.origin.iata=${FLIGHTS_ORIGIN_IATA:EZE}
@@ -134,6 +136,19 @@ flights.origin.city-name=${FLIGHTS_ORIGIN_CITY_NAME:Buenos Aires}
 flights.sync.cron.enabled=${FLIGHTS_CRON_ENABLED:false}
 flights.sync.cron.expression=${FLIGHTS_CRON_EXPRESSION:0 0 3 * * ?}
 flights.sync.cron.timezone=${FLIGHTS_CRON_TIMEZONE:UTC}
+
+# Seguridad, Rate Limiting y CORS
+cors.allowed-origins=${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173,http://localhost:8080}
+flights.security.api-key=${FLIGHTS_API_KEY:}
+flights.security.rate-limit.max-requests=${FLIGHTS_RATE_LIMIT_MAX_REQUESTS:20}
+
+# Hardening de Servidor y Actuator
+server.error.include-stacktrace=never
+server.error.include-message=never
+server.error.include-binding-errors=never
+server.error.include-exception=false
+management.endpoints.web.exposure.include=health,info
+management.endpoint.health.show-details=never
 ```
 
 ---
@@ -180,9 +195,14 @@ Este apartado define detalladamente **qué necesita el microservicio para operar
 3. **Parámetros de Ruta (Path Variables)**:
    * Para sincronización individual (`/{target}`): Se debe enviar el identificador del destino.
    * **Tolerancia de escritura**: Es insensible a mayúsculas/minúsculas y admite guiones o guiones bajos (por ejemplo: `sao_paulo`, `SAO_PAULO`, `sao-paulo`, `MADRID`, `madrid`).
-4. **Cabeceras HTTP**:
+4. **Cabeceras HTTP, Seguridad, Rate Limiting e Idempotencia**:
    * `Accept: application/json`
-   * CORS habilitado universalmente (`*`) para admitir invocaciones desde paneles administrativos web o aplicaciones cliente.
+   * **Autenticación (`401 Unauthorized`)**: `X-API-Key: <tu_clave_secreta>` o `Authorization: Bearer <tu_clave_secreta>` (Requerida en peticiones mutadoras `POST` cuando la variable `FLIGHTS_API_KEY` está configurada en el entorno; validada en tiempo constante mediante `MessageDigest.isEqual`).
+   * **Autorización Funcional BFLA (`403 Forbidden`)**: Cabecera opcional `X-User-Role`. Si se envía un rol explícito no administrativo (`USER`, `CLIENT`, `ROLE_USER`, `GUEST`), el filtro rechaza la operación `POST` con `403 Forbidden`. Solo se admiten roles administrativos (`ADMIN`, `ROLE_ADMIN`, `SYSTEM`, `SERVICE`).
+   * **Control de Idempotencia (`400 Bad Request` / `409 Conflict`)**: Cabecera opcional `Idempotency-Key` (`^[a-zA-Z0-9_\-:.]{1,100}$`). Previene ejecuciones concurrentes o duplicadas dentro de una ventana TTL de 5 minutos retornando `409 Conflict` ante claves repetidas o `400 Bad Request` si el formato es inválido.
+   * **Rate Limiting (`429 Too Many Requests`)**: Límite de peticiones por ventana fija de 60 segundos por cliente (`FLIGHTS_RATE_LIMIT_MAX_REQUESTS`, por defecto `20`), respondiendo con `429 Too Many Requests` y cabecera `Retry-After: 60`.
+   * **CORS Restrictivo**: Restringido a orígenes explícitos autorizados mediante `CORS_ALLOWED_ORIGINS` (sin comodín `*`) y métodos permitidos (`GET`, `POST`, `OPTIONS`).
+   * **Cabeceras Defensivas y HSTS**: Todas las respuestas incluyen `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection: 0`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `Referrer-Policy: no-referrer` y `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`.
 5. **Requisitos de Datos Previos en Base de Datos**:
    * Las ciudades correspondientes a Buenos Aires y las sedes de los Grandes Premios deben existir en la tabla `ciudades` de PostgreSQL. El servicio resuelve los identificadores UUID mediante coincidencia exacta, normalización sin tildes, lista de alias conocidos o identificadores preconfigurados de contingencia.
 
@@ -449,21 +469,29 @@ Todas las respuestas del microservicio siguen un contrato uniforme estándar est
 5. **Regla de Aislamiento de Fallos en Sincronización Masiva**:
    * Durante la ejecución de `/all` o `/new-destinations`, si el procesamiento de un Gran Premio particular falla, el error se captura y aísla localmente registrando el estado `"ERROR"` para ese destino en el resumen, permitiendo que el resto de las sedes continúe procesándose normalmente sin abortar el lote.
 
-6. **Regla de Degradación Agraciada ante Proveedor Externo**:
-   * Si la clave `RAPIDAPI_KEY` no está configurada, es inválida, se agota la cuota mensual (HTTP 429), o la llamada externa sufre un tiempo de espera excedido (>10s conexión, >15s lectura), el servicio activa automáticamente la generación de vuelos representativos con aerolíneas auténticas según el destino y duraciones coherentes por ruta, retornando un código HTTP `200 OK` con persistencia exitosa.
+6. **Regla de Degradación Agraciada y Timeouts Explícitos ($\le 5\text{s}$) ante Proveedor Externo**:
+   * Las llamadas salientes hacia RapidAPI cuentan con timeouts explícitos acotados a un máximo estricto de **5 segundos (`<= 5000 ms`)** (`connect-timeout-ms=4000`, `read-timeout-ms=5000`, con cota superior defensiva `clampTimeout`).
+   * Si la clave `RAPIDAPI_KEY` no está configurada, es inválida, se agota la cuota mensual (HTTP 429), la URL base incumple `https://` (prevención SSRF) o la llamada externa sufre un timeout ($\le 5\text{s}$), el servicio activa automáticamente la generación de vuelos representativos con aerolíneas auténticas según el destino y duraciones coherentes por ruta, retornando un código HTTP `200 OK` con persistencia exitosa.
 
 ---
 
-### 6.5. Códigos de Estado HTTP y Manejo de Errores
+### 6.5. Códigos de Estado HTTP y Manejo de Errores (Estándar RFC 9457 Problem Details)
 
-| Código HTTP | Nombre | Escenario de Aplicación | Estructura de Respuesta JSON |
+Todas las respuestas de error (`4xx` y `5xx`) cumplen con el estándar **RFC 9457 (Problem Details for HTTP APIs)** incluyendo los campos `type`, `title`, `status`, `detail` e `instance`, además de mantener `success: false`, `message` y `data: null` por retrocompatibilidad, sin exponer trazas de pila (stack traces) ni detalles internos de SQL:
+
+| Código HTTP | Nombre | Escenario de Aplicación | Estructura de Respuesta JSON (RFC 9457 + ApiResponse) |
 |---|---|---|---|
 | **`200 OK`** | Operación Exitosa | Sincronización (individual, masiva o de nuevos destinos) o consulta de catálogo completada exitosamente. | `{"success": true, "message": "...", "data": {...}}` |
-| **`400 BAD REQUEST`** | Petición Inválida | El parámetro `{target}` en la URL no coincide con ningún Gran Premio soportado en el catálogo. | `{"success": false, "message": "Destino inválido: 'XYZ'. Los destinos válidos son: [...]", "data": null}` |
-| **`409 CONFLICT`** | Conflicto de Integridad | Violación de restricciones de base de datos relacional (ej: claves foráneas o llaves únicas). | `{"success": false, "message": "Error de restricción en base de datos: ...", "data": null}` |
-| **`422 UNPROCESSABLE ENTITY`** | Entidad no Procesable | La ciudad de destino configurada en el enum no pudo ser resuelta ni encontrada en la tabla `ciudades` de la base de datos. | `{"success": false, "message": "No se encontró la ciudad destino '...' en la tabla 'ciudades'...", "data": null}` |
-| **`503 SERVICE UNAVAILABLE`** | Servicio no Disponible | Pérdida de conectividad con la base de datos PostgreSQL (Supabase), pooler inalcanzable o pausa del servidor. | `{"success": false, "message": "Error de conexión con la base de datos (Supabase): no se pudo abrir la transacción...", "data": null}` |
-| **`500 INTERNAL SERVER ERROR`** | Error Interno | Cualquier otra excepción no anticipada producida durante la ejecución. | `{"success": false, "message": "Ha ocurrido un error interno en el microservicio: ...", "data": null}` |
+| **`400 BAD REQUEST`** | Petición Inválida | El parámetro `{target}` o `Idempotency-Key` contiene caracteres no permitidos, excede la longitud máxima o no coincide con ningún Gran Premio soportado. | `{"success": false, "message": "...", "data": null, "type": "about:blank", "title": "Bad Request", "status": 400, "detail": "...", "instance": "..."}` |
+| **`401 UNAUTHORIZED`** | No Autorizado | Petición `POST` sin cabecera `X-API-Key` / `Authorization: Bearer` o con clave inválida cuando `FLIGHTS_API_KEY` se encuentra configurada. | `{"success": false, "message": "Acceso no autorizado: API Key inválida o ausente.", "data": null, "type": "about:blank", "title": "Unauthorized", "status": 401, "detail": "...", "instance": "..."}` |
+| **`403 FORBIDDEN`** | Prohibido (BFLA) | Petición `POST` enviada con cabecera `X-User-Role` perteneciente a un rol no administrativo (`USER`, `CLIENT`, `GUEST`). | `{"success": false, "message": "Acceso denegado: se requieren privilegios administrativos...", "data": null, "type": "about:blank", "title": "Forbidden", "status": 403, "detail": "...", "instance": "..."}` |
+| **`404 NOT FOUND`** | No Encontrado | La ruta o recurso solicitado no existe en el microservicio. | `{"success": false, "message": "El recurso o endpoint solicitado no existe.", "data": null, "type": "about:blank", "title": "Not Found", "status": 404, "detail": "...", "instance": "..."}` |
+| **`405 METHOD NOT ALLOWED`** | Método no Permitido | Uso de un verbo HTTP no soportado en el endpoint (ej: `DELETE` o `PUT`). | `{"success": false, "message": "Método HTTP no permitido para este endpoint.", "data": null, "type": "about:blank", "title": "Method Not Allowed", "status": 405, "detail": "...", "instance": "..."}` |
+| **`409 CONFLICT`** | Conflicto de Idempotencia / Integridad | Clave `Idempotency-Key` duplicada dentro de la ventana activa o violación de restricciones de integridad en la base de datos relacional (sin exponer estructura SQL interna). | `{"success": false, "message": "...", "data": null, "type": "about:blank", "title": "Conflict", "status": 409, "detail": "...", "instance": "..."}` |
+| **`422 UNPROCESSABLE ENTITY`** | Entidad no Procesable | La ciudad de destino configurada en el enum no pudo ser resuelta ni encontrada en la tabla `ciudades` de la base de datos. | `{"success": false, "message": "...", "data": null, "type": "about:blank", "title": "Unprocessable Entity", "status": 422, "detail": "...", "instance": "..."}` |
+| **`429 TOO MANY REQUESTS`** | Límite de Peticiones Excedido | El cliente superó el umbral de peticiones `POST` por minuto configurado en el Rate Limiter (incluye cabecera `Retry-After: 60`). | `{"success": false, "message": "Límite de peticiones excedido. Intente nuevamente más tarde.", "data": null, "type": "about:blank", "title": "Too Many Requests", "status": 429, "detail": "...", "instance": "..."}` |
+| **`503 SERVICE UNAVAILABLE`** | Servicio no Disponible | Pérdida de conectividad con la base de datos PostgreSQL (Supabase), pooler inalcanzable o pausa del servidor. | `{"success": false, "message": "Error de conexión con la base de datos (Supabase)...", "data": null, "type": "about:blank", "title": "Service Unavailable", "status": 503, "detail": "...", "instance": "..."}` |
+| **`500 INTERNAL SERVER ERROR`** | Error Interno | Cualquier otra excepción no anticipada producida durante la ejecución (el detalle se registra únicamente en logs internos). | `{"success": false, "message": "Ha ocurrido un error interno en el microservicio.", "data": null, "type": "about:blank", "title": "Internal Server Error", "status": 500, "detail": "...", "instance": "..."}` |
 
 ---
 

@@ -2,7 +2,6 @@ package com.uade.microservices.flights.service;
 
 import com.uade.microservices.flights.config.FlightRapidApiProperties;
 import com.uade.microservices.flights.dto.rapidapi.FlightRawDto;
-import com.uade.microservices.flights.dto.rapidapi.RapidApiFlightResponseDto;
 import com.uade.microservices.flights.model.FlightDirection;
 import com.uade.microservices.flights.model.GranPremioTarget;
 import java.net.URI;
@@ -12,6 +11,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -36,6 +36,7 @@ import tools.jackson.databind.ObjectMapper;
 public class FlightClientService {
 
     private static final Logger log = LoggerFactory.getLogger(FlightClientService.class);
+    private static final Pattern SAFE_AIRPORT_CODE_PATTERN = Pattern.compile("^[A-Za-z0-9.]+$");
 
     private final RestTemplate restTemplate;
     private final FlightRapidApiProperties properties;
@@ -103,12 +104,20 @@ public class FlightClientService {
 
     private URI buildRequestUri(String fromId, String toId, LocalDate flightDate) {
         String baseUrl = properties.getBaseUrl();
+        if (baseUrl == null || !baseUrl.trim().toLowerCase().startsWith("https://")) {
+            throw new IllegalArgumentException("La URL base de RapidAPI debe utilizar estrictamente el esquema seguro https://");
+        }
+        if (fromId == null || !SAFE_AIRPORT_CODE_PATTERN.matcher(fromId).matches()
+                || toId == null || !SAFE_AIRPORT_CODE_PATTERN.matcher(toId).matches()) {
+            throw new IllegalArgumentException("Código de aeropuerto inválido para la construcción de la petición externa.");
+        }
+
         String endpoint = properties.getEndpoint();
 
         String fromParam = fromId.contains(".") ? fromId : fromId + ".AIRPORT";
         String toParam = toId.contains(".") ? toId : toId + ".AIRPORT";
 
-        return UriComponentsBuilder.fromUriString(baseUrl)
+        return UriComponentsBuilder.fromUriString(baseUrl.trim())
                 .path(endpoint)
                 .queryParam("fromId", fromParam)
                 .queryParam("toId", toParam)

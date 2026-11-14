@@ -39,13 +39,6 @@ public class Ciudad {
         this.nombre = nombre;
     }
 
-    public Ciudad(UUID idCiudad, String nombre, UUID idPais, OffsetDateTime createdAt) {
-        this.idCiudad = idCiudad;
-        this.nombre = nombre;
-        this.idPais = idPais;
-        this.createdAt = createdAt;
-    }
-
     public UUID getIdCiudad() {
         return idCiudad;
     }
@@ -60,21 +53,5 @@ public class Ciudad {
 
     public void setNombre(String nombre) {
         this.nombre = nombre;
-    }
-
-    public UUID getIdPais() {
-        return idPais;
-    }
-
-    public void setIdPais(UUID idPais) {
-        this.idPais = idPais;
-    }
-
-    public OffsetDateTime getCreatedAt() {
-        return createdAt;
-    }
-
-    public void setCreatedAt(OffsetDateTime createdAt) {
-        this.createdAt = createdAt;
     }
 }

@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -31,6 +32,8 @@ import org.springframework.web.bind.annotation.RestController;
 public class FlightSyncController {
 
     private static final Logger log = LoggerFactory.getLogger(FlightSyncController.class);
+    private static final int MAX_TARGET_LENGTH = 50;
+    private static final Pattern SAFE_TARGET_PATTERN = Pattern.compile("^[a-zA-Z0-9_\\-\\sáéíóúÁÉÍÓÚñÑãõÃÕçÇ]+$");
 
     private final FlightSyncService flightSyncService;
 
@@ -92,16 +95,43 @@ public class FlightSyncController {
      * @return ApiResponse con los detalles de vuelos de ida y vuelta sincronizados.
      */
     @PostMapping("/{target}")
-    public ResponseEntity<?> syncFlightData(@PathVariable("target") String target) {
-        log.info("Petición recibida para sincronización manual de vuelos: target={}", target);
+    public ResponseEntity<ApiResponse<?>> syncFlightData(@PathVariable("target") String target) {
+        String safeLogTarget = target != null ? target.replaceAll("[\\r\\n\\t]", "_") : "null";
+
+        if (target == null || target.isBlank() || target.length() > MAX_TARGET_LENGTH
+                || !SAFE_TARGET_PATTERN.matcher(target).matches()) {
+            log.warn("Parámetro target rechazado por validación de seguridad: length={}, valorSanitizado={}",
+                    target != null ? target.length() : 0,
+                    safeLogTarget.length() > MAX_TARGET_LENGTH ? safeLogTarget.substring(0, MAX_TARGET_LENGTH) + "..." : safeLogTarget);
+            return ResponseEntity
+                    .status(HttpStatus.BAD_REQUEST)
+                    .body(ApiResponse.problem(
+                            HttpStatus.BAD_REQUEST.value(),
+                            HttpStatus.BAD_REQUEST.getReasonPhrase(),
+                            "Parámetro de destino inválido: contiene caracteres no permitidos o excede la longitud máxima.",
+                            "/api/microservicios/sync-flights"
+                    ));
+        }
+
+        log.info("Petición recibida para sincronización manual de vuelos: target={}", safeLogTarget);
 
         if ("all".equalsIgnoreCase(target) || "sync-all".equalsIgnoreCase(target)) {
-            return syncAllFlightData();
+            FlightSyncAllSummaryDto summary = flightSyncService.syncAllFlightData();
+            return ResponseEntity.ok(ApiResponse.success(
+                    String.format("Sincronización masiva de vuelos completada: %d destinos exitosos de %d procesados (%d vuelos creados, %d actualizados)",
+                            summary.destinosExitosos(), summary.totalDestinosProcesados(), summary.totalVuelosCreados(), summary.totalVuelosActualizados()),
+                    summary
+            ));
         }
 
         if ("new-destinations".equalsIgnoreCase(target) || "nuevos-destinos".equalsIgnoreCase(target)
                 || "sync-new".equalsIgnoreCase(target) || "new".equalsIgnoreCase(target)) {
-            return syncNewDestinationsFlightData();
+            FlightSyncAllSummaryDto summary = flightSyncService.syncNewDestinationsFlightData();
+            return ResponseEntity.ok(ApiResponse.success(
+                    String.format("Sincronización de nuevos destinos completada: %d destinos exitosos de %d procesados (%d vuelos creados, %d actualizados)",
+                            summary.destinosExitosos(), summary.totalDestinosProcesados(), summary.totalVuelosCreados(), summary.totalVuelosActualizados()),
+                    summary
+            ));
         }
 
         Optional<GranPremioTarget> targetOpt = GranPremioTarget.fromString(target);
@@ -111,12 +141,17 @@ public class FlightSyncController {
                     .toList();
             String errorMessage = String.format(
                     "Destino inválido: '%s'. Los destinos válidos son: %s",
-                    target, validTargets
+                    safeLogTarget, validTargets
             );
             log.warn(errorMessage);
             return ResponseEntity
                     .status(HttpStatus.BAD_REQUEST)
-                    .body(ApiResponse.error(errorMessage));
+                    .body(ApiResponse.problem(
+                            HttpStatus.BAD_REQUEST.value(),
+                            HttpStatus.BAD_REQUEST.getReasonPhrase(),
+                            errorMessage,
+                            "/api/microservicios/sync-flights/" + safeLogTarget
+                    ));
         }
 
         GranPremioTarget granPremio = targetOpt.get();

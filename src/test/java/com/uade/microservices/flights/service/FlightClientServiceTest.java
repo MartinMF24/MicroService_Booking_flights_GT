@@ -145,4 +145,36 @@ class FlightClientServiceTest {
         assertEquals(820.0, result.get(0).getPrice());
         assertEquals(18, result.get(0).getAvailableSeats());
     }
+
+    @Test
+    @DisplayName("Seguridad (Prevención SSRF): debe rechazar baseUrl sin esquema https:// y activar fallback sin realizar petición HTTP")
+    void shouldRejectInsecureBaseUrlAndActivateFallback() {
+        properties.setKey("valid_rapidapi_key_test");
+        properties.setBaseUrl("http://169.254.169.254/latest/meta-data");
+
+        List<FlightRawDto> result = clientService.extractFlights(
+                "EZE", "MAD", LocalDate.parse("2026-09-10"),
+                GranPremioTarget.MADRID, FlightDirection.IDA
+        );
+
+        assertNotNull(result);
+        assertEquals(3, result.size());
+        org.mockito.Mockito.verifyNoInteractions(restTemplate);
+    }
+
+    @Test
+    @DisplayName("Resiliencia: FlightRestTemplateConfig debe acotar connectTimeout y readTimeout a <= 5000 ms")
+    void shouldEnforceTimeoutsUnderFiveSecondsInRestTemplateConfig() {
+        com.uade.microservices.flights.config.FlightRestTemplateConfig config =
+                new com.uade.microservices.flights.config.FlightRestTemplateConfig();
+
+        RestTemplate template = config.flightRestTemplate();
+        assertNotNull(template);
+        org.junit.jupiter.api.Assertions.assertTrue(config.getEffectiveConnectTimeoutMs() <= 5000);
+        org.junit.jupiter.api.Assertions.assertTrue(config.getEffectiveReadTimeoutMs() <= 5000);
+
+        // Incluso si se intenta configurar un valor mayor a 5000 ms, clampTimeout debe limitarlo a 5000 ms
+        assertEquals(5000, com.uade.microservices.flights.config.FlightRestTemplateConfig.clampTimeout(15000));
+        assertEquals(500, com.uade.microservices.flights.config.FlightRestTemplateConfig.clampTimeout(100));
+    }
 }

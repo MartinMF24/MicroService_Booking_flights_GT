@@ -2,7 +2,6 @@ package com.uade.microservices.flights.repository;
 
 import com.uade.microservices.flights.model.Vuelo;
 import java.time.OffsetDateTime;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -33,8 +32,4 @@ public interface VueloRepository extends JpaRepository<Vuelo, UUID> {
             @Param("destinoIdCiudad") UUID destinoIdCiudad,
             @Param("fechaSalida") OffsetDateTime fechaSalida
     );
-
-    List<Vuelo> findByOrigenIdCiudadAndDestinoIdCiudad(UUID origenIdCiudad, UUID destinoIdCiudad);
-
-    List<Vuelo> findByDestinoIdCiudad(UUID destinoIdCiudad);
 }

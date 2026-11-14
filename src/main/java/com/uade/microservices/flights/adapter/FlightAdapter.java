@@ -7,8 +7,8 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.stereotype.Component;
 
 /**
@@ -18,8 +18,6 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class FlightAdapter {
-
-    private final Random random = new Random();
 
     /**
      * Transforma una lista de DTOs crudos en entidades Vuelo para la ruta especificada.
@@ -73,7 +71,7 @@ public class FlightAdapter {
         // 6. Stock de asientos: si la API no lo provee, genera un valor aleatorio entre 5 y 50
         Integer stock = rawDto.resolveStockAsientos();
         if (stock == null || stock <= 0) {
-            stock = 5 + random.nextInt(46); // [5 .. 50]
+            stock = ThreadLocalRandom.current().nextInt(5, 51); // [5 .. 50]
         }
         vuelo.setStockAsientos(stock);
 

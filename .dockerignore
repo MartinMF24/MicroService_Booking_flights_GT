@@ -1,6 +1,9 @@
 .git
 .gitignore
 .vscode
+.agents
+.env
+.env.*
 target
 *.md
 .mvn

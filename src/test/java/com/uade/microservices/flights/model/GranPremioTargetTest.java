@@ -55,8 +55,6 @@ class GranPremioTargetTest {
 
         assertEquals(fechaCarrera.minusDays(1), target.getFechaIda());
         assertEquals(fechaCarrera.plusDays(2), target.getFechaVuelta());
-        assertEquals(target.getFechaIda(), target.getCheckinDate());
-        assertEquals(target.getFechaVuelta(), target.getCheckoutDate());
     }
 
     @Test

@@ -101,7 +101,7 @@ public class FlightSyncService {
                         target.getFechaVuelta(),
                         0, 0, 0, 0, 0,
                         "ERROR",
-                        "Error al sincronizar vuelos: " + ex.getMessage(),
+                        "Error al sincronizar vuelos para " + target.getNombreCiudad(),
                         OffsetDateTime.now(),
                         List.of()
                 ));
