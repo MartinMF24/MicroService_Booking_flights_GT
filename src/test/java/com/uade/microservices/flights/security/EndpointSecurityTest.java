@@ -195,7 +195,7 @@ class EndpointSecurityTest {
     }
 
     @Test
-    @DisplayName("Idempotencia (409 Conflict y 400 Bad Request): debe prevenir ejecución duplicada con la misma Idempotency-Key y rechazar claves malformadas")
+    @DisplayName("Idempotencia completa: mismo endpoint/payload retorna 200 cacheado (1 ejecución), distinto endpoint o payload retorna 409 Conflict, clave malformada 400")
     void shouldEnforceIdempotencyKeyAndRejectDuplicateOrMalformedKeys() throws Exception {
         securityFilter.clearState();
         FlightSyncAllSummaryDto summary = new FlightSyncAllSummaryDto(
@@ -204,15 +204,48 @@ class EndpointSecurityTest {
         when(flightSyncService.syncAllFlightData()).thenReturn(summary);
 
         // Primera petición con Idempotency-Key válida -> 200 OK
-        mockMvc.perform(post("/api/microservicios/sync-flights/all")
-                        .header("Idempotency-Key", "sync-op-2026-0001"))
+        String firstBody = mockMvc.perform(post("/api/microservicios/sync-flights/all")
+                        .header("Idempotency-Key", "sync-op-2026-0001")
+                        .contentType("application/json")
+                        .content("{\"source\":\"manual\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.success").value(true));
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.totalDestinosProcesados").value(19))
+                .andReturn().getResponse().getContentAsString();
 
-        // Segunda petición con la misma Idempotency-Key -> 409 Conflict (RFC 9457)
+        // Segunda petición con la misma Idempotency-Key, mismo endpoint y mismo payload -> 200 OK cacheado sin re-invocar el servicio
+        ResultActions replayActions = mockMvc.perform(post("/api/microservicios/sync-flights/all")
+                        .header("Idempotency-Key", "sync-op-2026-0001")
+                        .contentType("application/json")
+                        .content("{\"source\":\"manual\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.totalDestinosProcesados").value(19));
+        assertSecurityHeaders(replayActions);
+        String replayBody = replayActions.andReturn().getResponse().getContentAsString();
+
+        org.junit.jupiter.api.Assertions.assertEquals(firstBody, replayBody);
+
+        // Misma Idempotency-Key con distinto endpoint -> 409 Conflict (RFC 9457)
+        assertSecurityHeaders(
+                mockMvc.perform(post("/api/microservicios/sync-flights/MADRID")
+                                .header("Idempotency-Key", "sync-op-2026-0001")
+                                .contentType("application/json")
+                                .content("{\"source\":\"manual\"}"))
+                        .andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.success").value(false))
+                        .andExpect(jsonPath("$.type").value("about:blank"))
+                        .andExpect(jsonPath("$.title").value("Conflict"))
+                        .andExpect(jsonPath("$.status").value(409))
+                        .andExpect(jsonPath("$.instance").value("/api/microservicios/sync-flights/MADRID"))
+        );
+
+        // Misma Idempotency-Key con mismo endpoint pero distinto payload -> 409 Conflict (RFC 9457)
         assertSecurityHeaders(
                 mockMvc.perform(post("/api/microservicios/sync-flights/all")
-                                .header("Idempotency-Key", "sync-op-2026-0001"))
+                                .header("Idempotency-Key", "sync-op-2026-0001")
+                                .contentType("application/json")
+                                .content("{\"source\":\"cron\"}"))
                         .andExpect(status().isConflict())
                         .andExpect(jsonPath("$.success").value(false))
                         .andExpect(jsonPath("$.type").value("about:blank"))
@@ -233,6 +266,32 @@ class EndpointSecurityTest {
         );
 
         verify(flightSyncService, org.mockito.Mockito.times(1)).syncAllFlightData();
+        verify(flightSyncService, never()).syncFlightData(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    @DisplayName("Seguridad (SEC-H01): la caché de idempotencia debe acotar su tamaño a MAX_IDEMPOTENCY_ENTRIES evitando crecimiento sin límite")
+    void shouldBoundIdempotencyStoreSizeToMaxEntries() throws Exception {
+        securityFilter.clearState();
+        securityFilter.setMaxRequestsPerWindow(EndpointSecurityFilter.MAX_IDEMPOTENCY_ENTRIES + 50);
+
+        FlightSyncAllSummaryDto summary = new FlightSyncAllSummaryDto(
+                19, 19, 0, 38, 38, 0, OffsetDateTime.now(), List.of()
+        );
+        when(flightSyncService.syncAllFlightData()).thenReturn(summary);
+
+        int totalRequests = EndpointSecurityFilter.MAX_IDEMPOTENCY_ENTRIES + 5;
+        for (int i = 0; i < totalRequests; i++) {
+            mockMvc.perform(post("/api/microservicios/sync-flights/all")
+                            .header("Idempotency-Key", "bounded-flights-key-" + i))
+                    .andExpect(status().isOk());
+        }
+
+        org.junit.jupiter.api.Assertions.assertTrue(
+                securityFilter.getIdempotencyStoreSize() <= EndpointSecurityFilter.MAX_IDEMPOTENCY_ENTRIES,
+                "El tamaño de idempotencyStore no debe exceder MAX_IDEMPOTENCY_ENTRIES"
+        );
+        org.junit.jupiter.api.Assertions.assertEquals(5, securityFilter.getIdempotencyStoreSize());
     }
 
     @Test

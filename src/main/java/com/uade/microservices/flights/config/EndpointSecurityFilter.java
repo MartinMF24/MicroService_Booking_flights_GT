@@ -1,12 +1,20 @@
 package com.uade.microservices.flights.config;
 
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.ReadListener;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletInputStream;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -20,6 +28,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.ContentCachingResponseWrapper;
 
 /**
  * Filtro de seguridad HTTP para protección de los endpoints del microservicio de vuelos.
@@ -27,7 +36,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * - Autenticación por X-API-Key o Authorization: Bearer (401 Unauthorized)
  * - Autorización por rol administrativo X-User-Role contra BFLA (403 Forbidden)
  * - Control de tasa de peticiones Rate Limiting (429 Too Many Requests)
- * - Control de idempotencia mediante Idempotency-Key (400 Bad Request / 409 Conflict)
+ * - Control de idempotencia completa mediante Idempotency-Key (replay 200 cacheado / 400 Bad Request / 409 Conflict)
  * Todas las respuestas de error cumplen con el estándar RFC 9457 Problem Details.
  */
 @Component
@@ -46,12 +55,13 @@ public class EndpointSecurityFilter extends OncePerRequestFilter {
 
     private static final long RATE_LIMIT_WINDOW_MS = 60_000L;
     private static final long IDEMPOTENCY_TTL_MS = 300_000L;
+    public static final int MAX_IDEMPOTENCY_ENTRIES = 1000;
 
     private String configuredApiKey;
     private int maxRequestsPerWindow;
 
     private final ConcurrentHashMap<String, RateLimitWindow> rateLimitStore = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Long> idempotencyStore = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, IdempotencyEntry> idempotencyStore = new ConcurrentHashMap<>();
 
     public EndpointSecurityFilter(String configuredApiKey) {
         this(configuredApiKey, 20);
@@ -77,6 +87,10 @@ public class EndpointSecurityFilter extends OncePerRequestFilter {
     public void clearState() {
         this.rateLimitStore.clear();
         this.idempotencyStore.clear();
+    }
+
+    public int getIdempotencyStoreSize() {
+        return this.idempotencyStore.size();
     }
 
     @Override
@@ -151,7 +165,7 @@ public class EndpointSecurityFilter extends OncePerRequestFilter {
                 return;
             }
 
-            // 5. Control de Idempotencia (Idempotency-Key) -> 400 / 409
+            // 5. Control de Idempotencia completa (Idempotency-Key) -> 400 / replay 200 / 409
             String rawIdempotencyKey = request.getHeader(IDEMPOTENCY_KEY_HEADER);
             if (rawIdempotencyKey != null) {
                 String trimmedIdempotencyKey = rawIdempotencyKey.trim();
@@ -167,17 +181,50 @@ public class EndpointSecurityFilter extends OncePerRequestFilter {
                     return;
                 }
 
-                if (!registerIdempotencyKey(trimmedIdempotencyKey)) {
-                    log.warn("Conflicto de idempotencia detectado para Idempotency-Key en POST [{}].", safeUri);
+                CachedBodyHttpServletRequest cachedRequest = new CachedBodyHttpServletRequest(request);
+                String fingerprint = buildRequestFingerprint(cachedRequest, cachedRequest.getCachedBody());
+                long now = System.currentTimeMillis();
+                purgeExpiredIdempotencyEntries(now);
+
+                IdempotencyEntry existing = idempotencyStore.get(trimmedIdempotencyKey);
+                if (existing != null && (now - existing.createdAtMs) < IDEMPOTENCY_TTL_MS) {
+                    if (existing.requestFingerprint.equals(fingerprint)) {
+                        log.info("Idempotency-Key reutilizada con igual payload en POST [{}]: devolviendo respuesta cacheada (HTTP {}).",
+                                safeUri, existing.status);
+                        response.setStatus(existing.status);
+                        response.setContentType(existing.contentType != null ? existing.contentType : MediaType.APPLICATION_JSON_VALUE);
+                        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+                        if (existing.bodyBytes != null && existing.bodyBytes.length > 0) {
+                            response.getOutputStream().write(existing.bodyBytes);
+                        }
+                        return;
+                    }
+
+                    log.warn("Conflicto de idempotencia detectado para Idempotency-Key en POST [{}]: payload o endpoint diferente.", safeUri);
                     writeProblemResponse(
                             response,
                             HttpStatus.CONFLICT,
                             "Conflict",
-                            "Conflicto de idempotencia: la operación con la clave Idempotency-Key indicada ya fue procesada o se encuentra en curso.",
+                            "Conflicto de idempotencia: la clave Idempotency-Key ya fue utilizada para una operación o payload diferente.",
                             safeUri
                     );
                     return;
                 }
+
+                ContentCachingResponseWrapper responseWrapper = new ContentCachingResponseWrapper(response);
+                filterChain.doFilter(cachedRequest, responseWrapper);
+
+                int status = responseWrapper.getStatus();
+                byte[] bodyBytes = responseWrapper.getContentAsByteArray();
+                String contentType = responseWrapper.getContentType();
+                if (status < 500) {
+                    storeIdempotencyEntry(
+                            trimmedIdempotencyKey,
+                            new IdempotencyEntry(fingerprint, status, contentType, bodyBytes, System.currentTimeMillis())
+                    );
+                }
+                responseWrapper.copyBodyToResponse();
+                return;
             }
         }
 
@@ -217,18 +264,34 @@ public class EndpointSecurityFilter extends OncePerRequestFilter {
         return window.counter.get() <= maxRequestsPerWindow;
     }
 
-    private boolean registerIdempotencyKey(String idempotencyKey) {
-        long now = System.currentTimeMillis();
-        idempotencyStore.entrySet().removeIf(entry -> (now - entry.getValue()) >= IDEMPOTENCY_TTL_MS);
-        Long previous = idempotencyStore.putIfAbsent(idempotencyKey, now);
-        if (previous == null) {
-            return true;
+    private void purgeExpiredIdempotencyEntries(long now) {
+        idempotencyStore.entrySet().removeIf(entry -> (now - entry.getValue().createdAtMs) >= IDEMPOTENCY_TTL_MS);
+    }
+
+    private void storeIdempotencyEntry(String key, IdempotencyEntry entry) {
+        purgeExpiredIdempotencyEntries(entry.createdAtMs);
+        if (!idempotencyStore.containsKey(key) && idempotencyStore.size() >= MAX_IDEMPOTENCY_ENTRIES) {
+            idempotencyStore.clear();
         }
-        if ((now - previous) >= IDEMPOTENCY_TTL_MS) {
-            idempotencyStore.put(idempotencyKey, now);
-            return true;
+        idempotencyStore.put(key, entry);
+    }
+
+    private String buildRequestFingerprint(HttpServletRequest request, byte[] bodyBytes) {
+        String method = request.getMethod() != null ? request.getMethod().toUpperCase(Locale.ROOT) : "";
+        String uri = request.getRequestURI() != null ? request.getRequestURI() : "";
+        String query = request.getQueryString() != null ? request.getQueryString() : "";
+        String bodySha256 = sha256Hex(bodyBytes);
+        return method + "|" + uri + "|" + query + "|" + bodySha256;
+    }
+
+    private String sha256Hex(byte[] bytes) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(bytes != null ? bytes : new byte[0]);
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("Algoritmo SHA-256 no disponible en la JVM", e);
         }
-        return false;
     }
 
     private void writeProblemResponse(
@@ -255,6 +318,66 @@ public class EndpointSecurityFilter extends OncePerRequestFilter {
         private RateLimitWindow(long windowStartMs, AtomicInteger counter) {
             this.windowStartMs = windowStartMs;
             this.counter = counter;
+        }
+    }
+
+    private static final class IdempotencyEntry {
+        private final String requestFingerprint;
+        private final int status;
+        private final String contentType;
+        private final byte[] bodyBytes;
+        private final long createdAtMs;
+
+        private IdempotencyEntry(String requestFingerprint, int status, String contentType, byte[] bodyBytes, long createdAtMs) {
+            this.requestFingerprint = requestFingerprint;
+            this.status = status;
+            this.contentType = contentType;
+            this.bodyBytes = bodyBytes;
+            this.createdAtMs = createdAtMs;
+        }
+    }
+
+    private static final class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
+        private final byte[] cachedBody;
+
+        private CachedBodyHttpServletRequest(HttpServletRequest request) throws IOException {
+            super(request);
+            this.cachedBody = request.getInputStream().readAllBytes();
+        }
+
+        private byte[] getCachedBody() {
+            return cachedBody;
+        }
+
+        @Override
+        public ServletInputStream getInputStream() {
+            ByteArrayInputStream inputStream = new ByteArrayInputStream(cachedBody);
+            return new ServletInputStream() {
+                @Override
+                public boolean isFinished() {
+                    return inputStream.available() == 0;
+                }
+
+                @Override
+                public boolean isReady() {
+                    return true;
+                }
+
+                @Override
+                public void setReadListener(ReadListener readListener) {
+                    // No-op for synchronous cached body reads
+                }
+
+                @Override
+                public int read() {
+                    return inputStream.read();
+                }
+            };
+        }
+
+        @Override
+        public BufferedReader getReader() {
+            return new BufferedReader(new InputStreamReader(getInputStream(), StandardCharsets.UTF_8));
         }
     }
 }

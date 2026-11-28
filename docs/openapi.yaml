@@ -1,0 +1,234 @@
+openapi: 3.0.3
+info:
+  title: Grand Prix Tracker — Booking Flights ETL Microservice API
+  version: 1.0.0
+  description: >
+    Microservicio ETL de sincronización de vuelos (ida y vuelta desde Buenos Aires) para las sedes
+    del calendario de Fórmula 1. Incluye seguridad por API Key, control BFLA por rol, rate limiting,
+    idempotencia completa con replay de respuesta cacheada y resiliencia con Resilience4j.
+servers:
+  - url: http://localhost:8082
+    description: Entorno local de desarrollo
+tags:
+  - name: Flights Sync
+    description: Endpoints de sincronización ETL de vuelos y consulta de destinos
+  - name: Health
+    description: Monitoreo de salud del microservicio
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    BearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    UserRoleHeader:
+      name: X-User-Role
+      in: header
+      required: false
+      description: Rol del usuario invocante (ADMIN, ROLE_ADMIN, SYSTEM, SERVICE). Roles no administrativos reciben 403.
+      schema:
+        type: string
+        example: ADMIN
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Clave de idempotencia segura (1-100 caracteres [a-zA-Z0-9_\-:.]). Misma clave + mismo endpoint/payload retorna 200 cacheado; distinto endpoint/payload retorna 409 Conflict.
+      schema:
+        type: string
+        pattern: '^[a-zA-Z0-9_\-:.]{1,100}$'
+        example: sync-flights-2026-0001
+  schemas:
+    ApiResponseSuccess:
+      type: object
+      required: [success, message, data]
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+          nullable: true
+    ProblemDetailResponse:
+      type: object
+      required: [success, message, type, title, status, detail, instance]
+      properties:
+        success:
+          type: boolean
+          example: false
+        message:
+          type: string
+        data:
+          nullable: true
+        type:
+          type: string
+          example: about:blank
+        title:
+          type: string
+          example: Conflict
+        status:
+          type: integer
+          example: 409
+        detail:
+          type: string
+        instance:
+          type: string
+paths:
+  /api/microservicios/sync-flights/targets:
+    get:
+      tags: [Flights Sync]
+      summary: Listar destinos de Gran Premio disponibles
+      operationId: listAvailableTargets
+      responses:
+        '200':
+          description: Listado de sedes configuradas con códigos IATA y fechas de ida y vuelta
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponseSuccess'
+  /api/microservicios/sync-flights/all:
+    post:
+      tags: [Flights Sync]
+      summary: Sincronizar vuelos para todos los destinos del catálogo
+      operationId: syncAllFlightData
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserRoleHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200':
+          description: Sincronización masiva completada (o respuesta cacheada por Idempotency-Key)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponseSuccess'
+        '400':
+          description: Cabecera Idempotency-Key malformada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+        '401':
+          description: API Key ausente o inválida
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+        '403':
+          description: Rol no autorizado (BFLA)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+        '409':
+          description: Conflicto de idempotencia (misma Idempotency-Key con distinto endpoint o payload)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+        '429':
+          description: Límite de tasa excedido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+  /api/microservicios/sync-flights/new-destinations:
+    post:
+      tags: [Flights Sync]
+      summary: Sincronizar vuelos exclusivamente para los nuevos destinos 2027
+      operationId: syncNewDestinationsFlightData
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserRoleHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200':
+          description: Sincronización de nuevos destinos completada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponseSuccess'
+        '401':
+          description: No autorizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+        '403':
+          description: Prohibido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+        '409':
+          description: Conflicto de idempotencia
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+  /api/microservicios/sync-flights/{target}:
+    post:
+      tags: [Flights Sync]
+      summary: Sincronizar vuelos para un Gran Premio específico
+      operationId: syncFlightData
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: target
+          in: path
+          required: true
+          description: Identificador de sede GranPremioTarget (ej. MADRID, SAO_PAULO, MIAMI)
+          schema:
+            type: string
+            example: MADRID
+        - $ref: '#/components/parameters/UserRoleHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '200':
+          description: Sincronización ejecutada correctamente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponseSuccess'
+        '400':
+          description: Destino inválido o cabecera Idempotency-Key inválida
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+        '401':
+          description: No autorizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+        '403':
+          description: Prohibido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+        '409':
+          description: Conflicto de idempotencia
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailResponse'
+  /actuator/health:
+    get:
+      tags: [Health]
+      summary: Estado de salud del servicio
+      operationId: healthCheck
+      responses:
+        '200':
+          description: Servicio operativo

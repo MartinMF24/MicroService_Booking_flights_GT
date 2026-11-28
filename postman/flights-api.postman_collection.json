@@ -1,0 +1,184 @@
+{
+  "info": {
+    "_postman_id": "a1b2c3d4-flights-gp-2026",
+    "name": "Grand Prix Tracker - Booking Flights API",
+    "description": "Colección de pruebas de contrato, seguridad e idempotencia para MicroService_Booking_flights_GT",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8082" },
+    { "key": "apiKey", "value": "test-flights-api-key" },
+    { "key": "idempotencyKey", "value": "newman-flights-sync-001" }
+  ],
+  "item": [
+    {
+      "name": "Health - GET /actuator/health (200 OK)",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/actuator/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Health UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Targets - GET /api/microservicios/sync-flights/targets (200 OK)",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/microservicios/sync-flights/targets"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test('ApiResponse success', () => pm.expect(json.success).to.be.true);",
+              "pm.test('Returns 19 targets', () => pm.expect(json.data.length).to.eql(19));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sync Target - POST /MADRID sin API Key (401 Unauthorized)",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/microservicios/sync-flights/MADRID"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 401 Unauthorized', () => pm.response.to.have.status(401));",
+              "pm.test('RFC 9457 Problem Details', () => pm.expect(pm.response.json().status).to.eql(401));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sync Target - POST /MADRID con rol USER (403 Forbidden)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "X-User-Role", "value": "USER" }
+        ],
+        "url": "{{baseUrl}}/api/microservicios/sync-flights/MADRID"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 403 Forbidden', () => pm.response.to.have.status(403));",
+              "pm.test('RFC 9457 Problem Details', () => pm.expect(pm.response.json().status).to.eql(403));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sync Target - POST /DESTINO_INVALIDO (400 Bad Request)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "X-User-Role", "value": "ADMIN" }
+        ],
+        "url": "{{baseUrl}}/api/microservicios/sync-flights/DESTINO_INVALIDO"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 400 Bad Request', () => pm.response.to.have.status(400));",
+              "pm.test('RFC 9457 Problem Details', () => pm.expect(pm.response.json().status).to.eql(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sync Target - POST /MADRID con Idempotency-Key (200 OK)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "X-User-Role", "value": "ADMIN" },
+          { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }
+        ],
+        "url": "{{baseUrl}}/api/microservicios/sync-flights/MADRID"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Success true', () => pm.expect(pm.response.json().success).to.be.true);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Idempotencia Replay - POST /MADRID misma Idempotency-Key (200 OK cacheado)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "X-User-Role", "value": "ADMIN" },
+          { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }
+        ],
+        "url": "{{baseUrl}}/api/microservicios/sync-flights/MADRID"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK (cached replay)', () => pm.response.to.have.status(200));",
+              "pm.test('Success true', () => pm.expect(pm.response.json().success).to.be.true);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Idempotencia Conflicto - POST /all misma Idempotency-Key distinto endpoint (409 Conflict)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "X-User-Role", "value": "ADMIN" },
+          { "key": "Idempotency-Key", "value": "{{idempotencyKey}}" }
+        ],
+        "url": "{{baseUrl}}/api/microservicios/sync-flights/all"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 409 Conflict', () => pm.response.to.have.status(409));",
+              "pm.test('RFC 9457 Problem Details', () => pm.expect(pm.response.json().status).to.eql(409));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

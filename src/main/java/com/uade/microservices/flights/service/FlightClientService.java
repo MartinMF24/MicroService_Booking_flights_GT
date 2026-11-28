@@ -4,16 +4,24 @@ import com.uade.microservices.flights.config.FlightRapidApiProperties;
 import com.uade.microservices.flights.dto.rapidapi.FlightRawDto;
 import com.uade.microservices.flights.model.FlightDirection;
 import com.uade.microservices.flights.model.GranPremioTarget;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
 import java.net.URI;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -41,21 +49,56 @@ public class FlightClientService {
     private final RestTemplate restTemplate;
     private final FlightRapidApiProperties properties;
     private final ObjectMapper objectMapper;
+    private final CircuitBreaker rapidApiCircuitBreaker;
+    private final Retry rapidApiRetry;
 
+    @Autowired
     public FlightClientService(
             @Qualifier("flightRestTemplate") RestTemplate restTemplate,
             FlightRapidApiProperties properties,
             ObjectMapper objectMapper
     ) {
+        this(restTemplate, properties, objectMapper, defaultCircuitBreaker(), defaultRetry());
+    }
+
+    FlightClientService(
+            RestTemplate restTemplate,
+            FlightRapidApiProperties properties,
+            ObjectMapper objectMapper,
+            CircuitBreaker rapidApiCircuitBreaker,
+            Retry rapidApiRetry
+    ) {
         this.restTemplate = restTemplate;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.rapidApiCircuitBreaker = rapidApiCircuitBreaker;
+        this.rapidApiRetry = rapidApiRetry;
+    }
+
+    private static CircuitBreaker defaultCircuitBreaker() {
+        CircuitBreakerConfig config = CircuitBreakerConfig.custom()
+                .slidingWindowSize(4)
+                .minimumNumberOfCalls(4)
+                .failureRateThreshold(50.0f)
+                .waitDurationInOpenState(Duration.ofSeconds(30))
+                .ignoreExceptions(IllegalArgumentException.class)
+                .build();
+        return CircuitBreaker.of("rapidApiFlights", config);
+    }
+
+    private static Retry defaultRetry() {
+        RetryConfig config = RetryConfig.custom()
+                .maxAttempts(2)
+                .waitDuration(Duration.ofMillis(200))
+                .ignoreExceptions(CallNotPermittedException.class, IllegalArgumentException.class)
+                .build();
+        return Retry.of("rapidApiFlights", config);
     }
 
     /**
      * Consume la API externa de RapidAPI Booking Flights para una ruta (origen -> destino) y fecha dada.
-     * En caso de credenciales ausentes o fallas de red/cuota, activa un fallback con vuelos representativos
-     * para garantizar continuidad operativa y resiliencia.
+     * Aplica Resilience4j (Retry acotado + CircuitBreaker) y ante credenciales ausentes, fallas de red/cuota
+     * o circuito abierto activa un fallback con vuelos representativos para garantizar continuidad operativa.
      */
     public List<FlightRawDto> extractFlights(String originAirport, String destAirport, LocalDate flightDate,
                                              GranPremioTarget target, FlightDirection direction) {
@@ -73,18 +116,26 @@ public class FlightClientService {
             log.info("Llamando a RapidAPI Booking Flights: {} (target={}, dir={}, origen={}, destino={}, fecha={})",
                     uri, target.name(), direction, originAirport, destAirport, flightDate);
 
-            ResponseEntity<String> response = restTemplate.exchange(
-                    uri,
-                    HttpMethod.GET,
-                    requestEntity,
-                    String.class
+            Supplier<ResponseEntity<String>> decoratedCall = Retry.decorateSupplier(
+                    rapidApiRetry,
+                    CircuitBreaker.decorateSupplier(
+                            rapidApiCircuitBreaker,
+                            () -> restTemplate.exchange(uri, HttpMethod.GET, requestEntity, String.class)
+                    )
             );
 
-            if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
+            ResponseEntity<String> response = decoratedCall.get();
+
+            if (response != null && response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
                 return parseApiResponse(response.getBody(), originAirport, destAirport, flightDate, target, direction);
             }
 
-            log.warn("Respuesta inesperada de RapidAPI Booking Flights (HTTP {}). Activando fallback representativo.", response.getStatusCode());
+            log.warn("Respuesta inesperada de RapidAPI Booking Flights (HTTP {}). Activando fallback representativo.",
+                    response != null ? response.getStatusCode() : "null");
+            return generateSimulatedFlights(target, originAirport, destAirport, flightDate, direction);
+
+        } catch (CallNotPermittedException ex) {
+            log.warn("Circuit Breaker abierto para RapidAPI Booking Flights: {}. Activando fallback representativo.", ex.getMessage());
             return generateSimulatedFlights(target, originAirport, destAirport, flightDate, direction);
 
         } catch (HttpStatusCodeException ex) {
