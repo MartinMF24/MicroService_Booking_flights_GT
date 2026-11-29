@@ -1,5 +1,6 @@
 package com.uade.microservices.flights.security;
 
+import com.uade.microservices.flights.config.CorsConfig;
 import com.uade.microservices.flights.config.EndpointSecurityFilter;
 import com.uade.microservices.flights.controller.FlightSyncController;
 import com.uade.microservices.flights.dto.response.FlightSyncAllSummaryDto;
@@ -9,6 +10,7 @@ import com.uade.microservices.flights.service.FlightSyncService;
 import com.uade.microservices.flights.shared.exception.GlobalExceptionHandler;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -16,15 +18,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -65,9 +72,9 @@ class EndpointSecurityTest {
         when(flightSyncService.syncFlightData(GranPremioTarget.MADRID)).thenReturn(singleResult);
 
         assertSecurityHeaders(mockMvc.perform(get("/api/microservicios/sync-flights/targets")).andExpect(status().isOk()));
-        assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/sync-flights/all")).andExpect(status().isOk()));
-        assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/sync-flights/new-destinations")).andExpect(status().isOk()));
-        assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/sync-flights/MADRID")).andExpect(status().isOk()));
+        assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/sync-flights/all").header("X-User-Role", "ADMIN")).andExpect(status().isOk()));
+        assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/sync-flights/new-destinations").header("X-User-Role", "ADMIN")).andExpect(status().isOk()));
+        assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/sync-flights/MADRID").header("X-User-Role", "ADMIN")).andExpect(status().isOk()));
     }
 
     @Test
@@ -79,6 +86,7 @@ class EndpointSecurityTest {
         assertSecurityHeaders(
                 mockMvc.perform(post("/api/microservicios/sync-flights/all"))
                         .andExpect(status().isUnauthorized())
+                        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                         .andExpect(jsonPath("$.success").value(false))
                         .andExpect(jsonPath("$.type").value("about:blank"))
                         .andExpect(jsonPath("$.title").value("Unauthorized"))
@@ -93,6 +101,7 @@ class EndpointSecurityTest {
                 mockMvc.perform(post("/api/microservicios/sync-flights/MADRID")
                                 .header("X-API-Key", "clave-incorrecta"))
                         .andExpect(status().isUnauthorized())
+                        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                         .andExpect(jsonPath("$.success").value(false))
                         .andExpect(jsonPath("$.type").value("about:blank"))
                         .andExpect(jsonPath("$.title").value("Unauthorized"))
@@ -104,6 +113,7 @@ class EndpointSecurityTest {
                 mockMvc.perform(post("/api/microservicios/sync-flights/MADRID")
                                 .header("Authorization", "Bearer token-invalido"))
                         .andExpect(status().isUnauthorized())
+                        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                         .andExpect(jsonPath("$.success").value(false))
                         .andExpect(jsonPath("$.status").value(401))
         );
@@ -147,12 +157,13 @@ class EndpointSecurityTest {
     void shouldRejectNonAdminUserRolesWith403Forbidden() throws Exception {
         securityFilter.setConfiguredApiKey("super-secret-flights-key-2026");
 
-        for (String role : List.of("USER", "CLIENT", "ROLE_USER", "GUEST")) {
+        for (String role : List.of("USER", "CLIENT", "ROLE_USER", "GUEST", "   ")) {
             assertSecurityHeaders(
                     mockMvc.perform(post("/api/microservicios/sync-flights/MADRID")
                                     .header("X-API-Key", "super-secret-flights-key-2026")
                                     .header("X-User-Role", role))
                             .andExpect(status().isForbidden())
+                            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                             .andExpect(jsonPath("$.success").value(false))
                             .andExpect(jsonPath("$.type").value("about:blank"))
                             .andExpect(jsonPath("$.title").value("Forbidden"))
@@ -161,6 +172,19 @@ class EndpointSecurityTest {
                             .andExpect(jsonPath("$.instance").value("/api/microservicios/sync-flights/MADRID"))
             );
         }
+
+        // BFLA deny-by-default: sin cabecera X-User-Role -> 403 Forbidden
+        assertSecurityHeaders(
+                mockMvc.perform(post("/api/microservicios/sync-flights/MADRID")
+                                .header("X-API-Key", "super-secret-flights-key-2026"))
+                        .andExpect(status().isForbidden())
+                        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                        .andExpect(jsonPath("$.success").value(false))
+                        .andExpect(jsonPath("$.type").value("about:blank"))
+                        .andExpect(jsonPath("$.title").value("Forbidden"))
+                        .andExpect(jsonPath("$.status").value(403))
+                        .andExpect(jsonPath("$.instance").value("/api/microservicios/sync-flights/MADRID"))
+        );
 
         verify(flightSyncService, never()).syncFlightData(org.mockito.ArgumentMatchers.any());
     }
@@ -176,14 +200,15 @@ class EndpointSecurityTest {
         );
         when(flightSyncService.syncAllFlightData()).thenReturn(summary);
 
-        mockMvc.perform(post("/api/microservicios/sync-flights/all"))
+        mockMvc.perform(post("/api/microservicios/sync-flights/all").header("X-User-Role", "ADMIN"))
                 .andExpect(status().isOk());
-        mockMvc.perform(post("/api/microservicios/sync-flights/all"))
+        mockMvc.perform(post("/api/microservicios/sync-flights/all").header("X-User-Role", "ADMIN"))
                 .andExpect(status().isOk());
 
         assertSecurityHeaders(
-                mockMvc.perform(post("/api/microservicios/sync-flights/all"))
+                mockMvc.perform(post("/api/microservicios/sync-flights/all").header("X-User-Role", "ADMIN"))
                         .andExpect(status().isTooManyRequests())
+                        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                         .andExpect(header().string("Retry-After", "60"))
                         .andExpect(jsonPath("$.success").value(false))
                         .andExpect(jsonPath("$.type").value("about:blank"))
@@ -205,6 +230,7 @@ class EndpointSecurityTest {
 
         // Primera petición con Idempotency-Key válida -> 200 OK
         String firstBody = mockMvc.perform(post("/api/microservicios/sync-flights/all")
+                        .header("X-User-Role", "ADMIN")
                         .header("Idempotency-Key", "sync-op-2026-0001")
                         .contentType("application/json")
                         .content("{\"source\":\"manual\"}"))
@@ -215,6 +241,7 @@ class EndpointSecurityTest {
 
         // Segunda petición con la misma Idempotency-Key, mismo endpoint y mismo payload -> 200 OK cacheado sin re-invocar el servicio
         ResultActions replayActions = mockMvc.perform(post("/api/microservicios/sync-flights/all")
+                        .header("X-User-Role", "ADMIN")
                         .header("Idempotency-Key", "sync-op-2026-0001")
                         .contentType("application/json")
                         .content("{\"source\":\"manual\"}"))
@@ -229,10 +256,12 @@ class EndpointSecurityTest {
         // Misma Idempotency-Key con distinto endpoint -> 409 Conflict (RFC 9457)
         assertSecurityHeaders(
                 mockMvc.perform(post("/api/microservicios/sync-flights/MADRID")
+                                .header("X-User-Role", "ADMIN")
                                 .header("Idempotency-Key", "sync-op-2026-0001")
                                 .contentType("application/json")
                                 .content("{\"source\":\"manual\"}"))
                         .andExpect(status().isConflict())
+                        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                         .andExpect(jsonPath("$.success").value(false))
                         .andExpect(jsonPath("$.type").value("about:blank"))
                         .andExpect(jsonPath("$.title").value("Conflict"))
@@ -243,10 +272,12 @@ class EndpointSecurityTest {
         // Misma Idempotency-Key con mismo endpoint pero distinto payload -> 409 Conflict (RFC 9457)
         assertSecurityHeaders(
                 mockMvc.perform(post("/api/microservicios/sync-flights/all")
+                                .header("X-User-Role", "ADMIN")
                                 .header("Idempotency-Key", "sync-op-2026-0001")
                                 .contentType("application/json")
                                 .content("{\"source\":\"cron\"}"))
                         .andExpect(status().isConflict())
+                        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                         .andExpect(jsonPath("$.success").value(false))
                         .andExpect(jsonPath("$.type").value("about:blank"))
                         .andExpect(jsonPath("$.title").value("Conflict"))
@@ -257,8 +288,10 @@ class EndpointSecurityTest {
         // Petición con Idempotency-Key malformada / inyección -> 400 Bad Request (RFC 9457)
         assertSecurityHeaders(
                 mockMvc.perform(post("/api/microservicios/sync-flights/all")
+                                .header("X-User-Role", "ADMIN")
                                 .header("Idempotency-Key", "<script>alert(1)</script>"))
                         .andExpect(status().isBadRequest())
+                        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                         .andExpect(jsonPath("$.success").value(false))
                         .andExpect(jsonPath("$.type").value("about:blank"))
                         .andExpect(jsonPath("$.title").value("Bad Request"))
@@ -283,6 +316,7 @@ class EndpointSecurityTest {
         int totalRequests = EndpointSecurityFilter.MAX_IDEMPOTENCY_ENTRIES + 5;
         for (int i = 0; i < totalRequests; i++) {
             mockMvc.perform(post("/api/microservicios/sync-flights/all")
+                            .header("X-User-Role", "ADMIN")
                             .header("Idempotency-Key", "bounded-flights-key-" + i))
                     .andExpect(status().isOk());
         }
@@ -292,6 +326,24 @@ class EndpointSecurityTest {
                 "El tamaño de idempotencyStore no debe exceder MAX_IDEMPOTENCY_ENTRIES"
         );
         org.junit.jupiter.api.Assertions.assertEquals(5, securityFilter.getIdempotencyStoreSize());
+    }
+
+    @Test
+    @DisplayName("CorsConfig.sanitizeOrigins debe rechazar wildcards (*) y caer a defaults seguros cuando queda vacío")
+    void shouldSanitizeCorsOriginsRejectingWildcards() {
+        CorsConfig corsConfig = new CorsConfig();
+
+        String[] filtered = corsConfig.sanitizeOrigins(new String[]{"*", "https://*.evil.com", "  ", null, "https://grandprixtracker.com"});
+        assertEquals(1, filtered.length);
+        assertEquals("https://grandprixtracker.com", filtered[0]);
+
+        String[] fallback = corsConfig.sanitizeOrigins(new String[]{"*", "   "});
+        assertEquals(3, fallback.length);
+        assertFalse(Arrays.asList(fallback).contains("*"));
+        assertTrue(Arrays.asList(fallback).contains("http://localhost:3000"));
+
+        String[] nullFallback = corsConfig.sanitizeOrigins(null);
+        assertEquals(3, nullFallback.length);
     }
 
     @Test

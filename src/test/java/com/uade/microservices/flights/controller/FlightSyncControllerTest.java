@@ -16,12 +16,20 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -243,7 +251,11 @@ class FlightSyncControllerTest {
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.type").value("about:blank"))
                 .andExpect(jsonPath("$.title").value("Service Unavailable"))
-                .andExpect(jsonPath("$.status").value(503));
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(jsonPath("$.detail").value("Servicio temporalmente no disponible"))
+                .andExpect(content().string(not(containsString("Supabase"))))
+                .andExpect(content().string(not(containsString("6543"))))
+                .andExpect(content().string(not(containsString("5432"))));
 
         when(flightSyncService.syncFlightData(GranPremioTarget.LUSAIL))
                 .thenThrow(new IllegalStateException("Ciudad destino no configurada"));
@@ -263,5 +275,77 @@ class FlightSyncControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.length()").value(19));
+    }
+
+    @Test
+    @DisplayName("syncFlightData invocado directamente debe soportar todos los alias y rechazar null o blank")
+    void shouldHandleDirectTargetAliasesAndNullOrBlankTarget() {
+        FlightSyncAllSummaryDto allSummary = new FlightSyncAllSummaryDto(
+                19, 19, 0, 38, 38, 0, OffsetDateTime.now(), List.of()
+        );
+        FlightSyncAllSummaryDto newSummary = new FlightSyncAllSummaryDto(
+                10, 10, 0, 20, 20, 0, OffsetDateTime.now(), List.of()
+        );
+        when(flightSyncService.syncAllFlightData()).thenReturn(allSummary);
+        when(flightSyncService.syncNewDestinationsFlightData()).thenReturn(newSummary);
+
+        assertEquals(HttpStatus.BAD_REQUEST, flightSyncController.syncFlightData(null).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, flightSyncController.syncFlightData("   ").getStatusCode());
+
+        for (String alias : List.of("all", "sync-all")) {
+            ResponseEntity<?> res = flightSyncController.syncFlightData(alias);
+            assertEquals(HttpStatus.OK, res.getStatusCode());
+        }
+
+        for (String alias : List.of("new-destinations", "nuevos-destinos", "sync-new", "new")) {
+            ResponseEntity<?> res = flightSyncController.syncFlightData(alias);
+            assertEquals(HttpStatus.OK, res.getStatusCode());
+        }
+
+        verify(flightSyncService, times(2)).syncAllFlightData();
+        verify(flightSyncService, times(4)).syncNewDestinationsFlightData();
+    }
+
+    @Test
+    @DisplayName("GlobalExceptionHandler debe cubrir todos los handlers y fallback de request/mensaje nulo")
+    void shouldCoverAllGlobalExceptionHandlerBranches() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+        MockHttpServletRequest requestWithNullUri = new MockHttpServletRequest();
+        requestWithNullUri.setRequestURI(null);
+
+        var badArgWithMsg = handler.handleIllegalArgumentException(new IllegalArgumentException("Parametro malo"), requestWithNullUri);
+        assertEquals(HttpStatus.BAD_REQUEST, badArgWithMsg.getStatusCode());
+        assertNotNull(badArgWithMsg.getBody());
+        assertEquals("Parametro malo", badArgWithMsg.getBody().getDetail());
+        assertEquals("/api/microservicios/sync-flights", badArgWithMsg.getBody().getInstance());
+
+        var badArgNullMsg = handler.handleIllegalArgumentException(new IllegalArgumentException((String) null), null);
+        assertEquals(HttpStatus.BAD_REQUEST, badArgNullMsg.getStatusCode());
+        assertNotNull(badArgNullMsg.getBody());
+        assertEquals("Argumento de petición inválido.", badArgNullMsg.getBody().getDetail());
+        assertEquals("/api/microservicios/sync-flights", badArgNullMsg.getBody().getInstance());
+
+        var badStateNullMsg = handler.handleIllegalStateException(new IllegalStateException((String) null), null);
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, badStateNullMsg.getStatusCode());
+        assertNotNull(badStateNullMsg.getBody());
+        assertEquals("Estado inválido para procesar la operación.", badStateNullMsg.getBody().getDetail());
+
+        var typeMismatch = handler.handleMethodArgumentTypeMismatchException(
+                new MethodArgumentTypeMismatchException("abc", Integer.class, "id", null, new NumberFormatException("abc")),
+                new MockHttpServletRequest("GET", "/api/microservicios/sync-flights/test")
+        );
+        assertEquals(HttpStatus.BAD_REQUEST, typeMismatch.getStatusCode());
+        assertNotNull(typeMismatch.getBody());
+        assertFalse(typeMismatch.getBody().isSuccess());
+        assertEquals("/api/microservicios/sync-flights/test", typeMismatch.getBody().getInstance());
+
+        var txFail = handler.handleCannotCreateTransactionException(
+                new CannotCreateTransactionException("Connection refused to pooler 6543"),
+                new MockHttpServletRequest("POST", "/api/microservicios/sync-flights/MADRID")
+        );
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, txFail.getStatusCode());
+        assertNotNull(txFail.getBody());
+        assertEquals("Servicio temporalmente no disponible", txFail.getBody().getDetail());
+        assertTrue(!txFail.getBody().getDetail().contains("Supabase"));
     }
 }

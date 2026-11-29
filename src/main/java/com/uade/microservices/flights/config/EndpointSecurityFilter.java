@@ -15,7 +15,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -29,6 +31,7 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingResponseWrapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Filtro de seguridad HTTP para protección de los endpoints del microservicio de vuelos.
@@ -60,6 +63,7 @@ public class EndpointSecurityFilter extends OncePerRequestFilter {
     private String configuredApiKey;
     private int maxRequestsPerWindow;
 
+    private final JsonMapper jsonMapper = JsonMapper.builder().build();
     private final ConcurrentHashMap<String, RateLimitWindow> rateLimitStore = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, IdempotencyEntry> idempotencyStore = new ConcurrentHashMap<>();
 
@@ -133,21 +137,19 @@ public class EndpointSecurityFilter extends OncePerRequestFilter {
                 }
             }
 
-            // 3. Control de Autorización a Nivel de Función (BFLA) mediante X-User-Role -> 403
+            // 3. Control de Autorización a Nivel de Función (BFLA deny-by-default) mediante X-User-Role -> 403
             String userRole = request.getHeader(USER_ROLE_HEADER);
-            if (userRole != null && !userRole.isBlank()) {
-                String normalizedRole = userRole.trim().toUpperCase(Locale.ROOT);
-                if (!ALLOWED_ADMIN_ROLES.contains(normalizedRole)) {
-                    log.warn("Intento de acceso prohibido (BFLA) a endpoint mutador POST [{}] con rol no autorizado.", safeUri);
-                    writeProblemResponse(
-                            response,
-                            HttpStatus.FORBIDDEN,
-                            "Forbidden",
-                            "Acceso denegado: se requieren privilegios administrativos para ejecutar la sincronización de vuelos.",
-                            safeUri
-                    );
-                    return;
-                }
+            if (userRole == null || userRole.isBlank()
+                    || !ALLOWED_ADMIN_ROLES.contains(userRole.trim().toUpperCase(Locale.ROOT))) {
+                log.warn("Intento de acceso prohibido (BFLA) a endpoint mutador POST [{}] con rol ausente o no autorizado.", safeUri);
+                writeProblemResponse(
+                        response,
+                        HttpStatus.FORBIDDEN,
+                        "Forbidden",
+                        "Acceso denegado: se requieren privilegios administrativos para ejecutar la sincronización de vuelos.",
+                        safeUri
+                );
+                return;
             }
 
             // 4. Rate Limiting por ventana fija -> 429
@@ -303,12 +305,17 @@ public class EndpointSecurityFilter extends OncePerRequestFilter {
     ) throws IOException {
         response.setStatus(status.value());
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        String body = String.format(
-                "{\"success\":false,\"message\":\"%s\",\"data\":null,\"type\":\"about:blank\",\"title\":\"%s\",\"status\":%d,\"detail\":\"%s\",\"instance\":\"%s\"}",
-                detail, title, status.value(), detail, instance
-        );
-        response.getWriter().write(body);
+        response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        Map<String, Object> problemBody = new LinkedHashMap<>();
+        problemBody.put("success", false);
+        problemBody.put("message", detail);
+        problemBody.put("data", null);
+        problemBody.put("type", "about:blank");
+        problemBody.put("title", title);
+        problemBody.put("status", status.value());
+        problemBody.put("detail", detail);
+        problemBody.put("instance", instance);
+        response.getWriter().write(jsonMapper.writeValueAsString(problemBody));
     }
 
     private static final class RateLimitWindow {

@@ -158,6 +158,50 @@
       ]
     },
     {
+      "name": "Sync New Destinations - POST /new-destinations sin X-User-Role (403 Forbidden)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" }
+        ],
+        "url": "{{baseUrl}}/api/microservicios/sync-flights/new-destinations"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 403 Forbidden', () => pm.response.to.have.status(403));",
+              "pm.test('Content-Type application/problem+json', () => pm.expect(pm.response.headers.get('Content-Type')).to.include('application/problem+json'));",
+              "pm.test('RFC 9457 Problem Details', () => pm.expect(pm.response.json().status).to.eql(403));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sync New Destinations - POST /new-destinations con ADMIN (200 OK)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "X-User-Role", "value": "ADMIN" }
+        ],
+        "url": "{{baseUrl}}/api/microservicios/sync-flights/new-destinations"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Success true', () => pm.expect(pm.response.json().success).to.be.true);"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "Idempotencia Conflicto - POST /all misma Idempotency-Key distinto endpoint (409 Conflict)",
       "request": {
         "method": "POST",

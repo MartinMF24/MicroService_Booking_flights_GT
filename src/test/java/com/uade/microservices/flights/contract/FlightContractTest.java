@@ -79,12 +79,14 @@ class FlightContractTest {
                 .andExpect(jsonPath("$.message").isString())
                 .andExpect(jsonPath("$.data").isArray());
 
-        mockMvc.perform(post("/api/microservicios/sync-flights/MADRID"))
+        mockMvc.perform(post("/api/microservicios/sync-flights/MADRID")
+                        .header("X-User-Role", "ADMIN"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.target").value("MADRID"));
 
-        mockMvc.perform(post("/api/microservicios/sync-flights/DESTINO_INEXISTENTE"))
+        mockMvc.perform(post("/api/microservicios/sync-flights/DESTINO_INEXISTENTE")
+                        .header("X-User-Role", "ADMIN"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.type").value("about:blank"))

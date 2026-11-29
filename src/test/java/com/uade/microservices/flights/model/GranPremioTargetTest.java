@@ -122,6 +122,17 @@ class GranPremioTargetTest {
 
         Optional<GranPremioTarget> invalid = GranPremioTarget.fromString("DESCONOCIDO");
         assertFalse(invalid.isPresent());
+
+        assertFalse(GranPremioTarget.fromString(null).isPresent());
+        assertFalse(GranPremioTarget.fromString("   ").isPresent());
+        assertEquals(Optional.of(GranPremioTarget.SAO_PAULO), GranPremioTarget.fromString("São Paulo"));
+        assertEquals(Optional.of(GranPremioTarget.SAKHIR), GranPremioTarget.fromString("BAHRAIN"));
+        assertEquals(Optional.of(GranPremioTarget.SAKHIR), GranPremioTarget.fromString("BAHREIN"));
+        assertEquals(Optional.of(GranPremioTarget.YEDA), GranPremioTarget.fromString("JEDDAH"));
+        assertEquals(Optional.of(GranPremioTarget.MONTECARLO), GranPremioTarget.fromString("MONACO"));
+        assertEquals(Optional.of(GranPremioTarget.PORTIMAO), GranPremioTarget.fromString("FARO"));
+        assertEquals(Optional.of(GranPremioTarget.SILVERSTONE), GranPremioTarget.fromString("LONDRES"));
+        assertEquals(Optional.of(GranPremioTarget.SUZUKA), GranPremioTarget.fromString("JAPON"));
     }
 
     @Test

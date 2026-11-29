@@ -62,10 +62,8 @@ public class GlobalExceptionHandler {
             CannotCreateTransactionException ex,
             HttpServletRequest request
     ) {
-        log.error("Fallo de conexión con la base de datos (Supabase): {}", ex.getMessage(), ex);
-        String mensaje = "Error de conexión con la base de datos (Supabase): no se pudo abrir la transacción. "
-                + "Verifique si el puerto del pooler (6543/5432) está accesible en su red, si el proyecto está activo y las credenciales configuradas.";
-        return buildProblemResponse(HttpStatus.SERVICE_UNAVAILABLE, mensaje, request);
+        log.error("Fallo de conexión con la base de datos: {}", ex.getMessage(), ex);
+        return buildProblemResponse(HttpStatus.SERVICE_UNAVAILABLE, "Servicio temporalmente no disponible", request);
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
